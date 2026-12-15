@@ -64,9 +64,11 @@
 <details>
     <summary><strong>Custom Routes</strong></summary>
     <ul>
-        <li>Record your own custom routes: <a href="https://github.com/ChrisTechs/SRM-Route-Recorder">ChrisTechs/SRM-Route-Recorder</a></li>
-        <li>Easy Scoreboard display for some recording information</li>
-        <li>Easily import routes created by others</li>
+        <li>If you are on 26.3 you can create a singleplayer world and record routes directly through the mod</li>
+        <li>
+            <strong>Showcase:</strong><br>
+            <video src="https://github.com/user-attachments/assets/0cddfb54-1880-4c9b-a9a2-99e3439cff73" controls="controls" style="max-width: 100%;"></video>
+        </li>
     </ul>
 </details>
 
