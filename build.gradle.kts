@@ -63,6 +63,28 @@ java {
     withSourcesJar()
 }
 
+val isRecorderSupported = sc.eval(minecraft_version, ">=26.3")
+
+sourceSets {
+    main {
+        if (!isRecorderSupported) {
+            java.exclude(
+                "xyz/yourboykyle/secretroutes/recorder/**",
+                "xyz/yourboykyle/secretroutes/swc/**",
+                "xyz/yourboykyle/secretroutes/commands/DungeonRouteCommand.java",
+                "xyz/yourboykyle/secretroutes/mixin/ChunkMapMixin.java",
+                "xyz/yourboykyle/secretroutes/mixin/ServerChunkCacheMixin.java"
+            )
+            resources.exclude(
+                "assets/secretroutesmod/swc_worlds/**",
+                "assets/secretroutesmod/drm_to_odin_mapping.json",
+                "data/secretroutesmod/dimension/**",
+                "data/secretroutesmod/dimension_type/**"
+            )
+        }
+    }
+}
+
 tasks.withType<JavaCompile>().configureEach {
     options.encoding = "UTF-8"
     options.release.set(targetJavaVersion)
@@ -80,11 +102,21 @@ tasks.processResources {
         "mod_name" to mod_name,
         "mod_description" to "Secret Route Waypoints for Hypixel Skyblock Dungeons",
         "minor_mc_version" to minecraft_version,
-        "java_version" to targetJavaVersion
+        "java_version" to targetJavaVersion,
+        "recorder_mixins" to if (isRecorderSupported) ",\n    \"ChunkMapMixin\",\n    \"ServerChunkCacheMixin\"" else ""
     )
 
     inputs.properties(expandProps)
     filteringCharset = "UTF-8"
+
+    if (!isRecorderSupported) {
+        exclude(
+            "assets/secretroutesmod/swc_worlds/**",
+            "assets/secretroutesmod/drm_to_odin_mapping.json",
+            "data/secretroutesmod/dimension/**",
+            "data/secretroutesmod/dimension_type/**"
+        )
+    }
 
     filesMatching(listOf("fabric.mod.json", "mixins.secretroutesmod.fabric.json")) {
         expand(expandProps)

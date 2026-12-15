@@ -355,13 +355,21 @@ public class SRMConfig {
     @SerialEntry
     public float customSecretSoundPitch = 1.0f;
 
-    // Recording and Dev
+    // Route Recording
     @SerialEntry
-    public int recordingHudX = 10;
+    public boolean recordingHudEnabled = true;
     @SerialEntry
-    public int recordingHudY = 10;
+    public int recordingHudX = 6;
     @SerialEntry
-    public Color recordingHudColor = new Color(255, 255, 255);
+    public int recordingHudY = 6;
+    @SerialEntry
+    public boolean recorderPreviewEnabled = true;
+    @SerialEntry
+    public boolean recorderPreviewWholeRoute = false;
+    @SerialEntry
+    public boolean recorderSecretOverlays = false;
+    @SerialEntry
+    public boolean recorderSwitchToReplayOnStop = true;
 
     // Dev
     @SerialEntry
@@ -974,7 +982,64 @@ public class SRMConfig {
                             .build())
 
                     // Rooms
-                    .category(roomsCategory.build());
+                    .category(roomsCategory.build())
+                    //? if >=26.3 {
+                    /*.category(ConfigCategory.createBuilder()
+                            .name(Component.literal("SRM Route Recorder"))
+                            .group(OptionGroup.createBuilder()
+                                    .name(Component.literal("HUD"))
+                                    .description(OptionDescription.of(Component.literal(
+                                            "Join a singleplayer world and run /srr load <room>. "
+                                                    + "Use /srr start (or keybinds) to record steps, /srr stop to finish, "
+                                                    + "/srr gui to manage profiles/replays, /srr export to save JSON, or /srr help for all commands.")))
+                                    .option(Option.<Boolean>createBuilder()
+                                            .name(Component.literal("Recording HUD"))
+                                            .description(OptionDescription.of(Component.literal("Shows the recording status, room, step, and active replays HUD")))
+                                            .binding(true, () -> config.recordingHudEnabled, v -> config.recordingHudEnabled = v)
+                                            .controller(TickBoxControllerBuilder::create)
+                                            .build())
+                                    .option(Option.<Integer>createBuilder()
+                                            .name(Component.literal("HUD X"))
+                                            .binding(6, () -> config.recordingHudX, v -> config.recordingHudX = v)
+                                            .controller(opt -> IntegerSliderControllerBuilder.create(opt).range(0, 500).step(1))
+                                            .build())
+                                    .option(Option.<Integer>createBuilder()
+                                            .name(Component.literal("HUD Y"))
+                                            .binding(6, () -> config.recordingHudY, v -> config.recordingHudY = v)
+                                            .controller(opt -> IntegerSliderControllerBuilder.create(opt).range(0, 500).step(1))
+                                            .build())
+                                    .option(Option.<Boolean>createBuilder()
+                                            .name(Component.literal("Route Preview"))
+                                            .description(OptionDescription.of(Component.literal("Renders a preview of the recorded route")))
+                                            .binding(true, () -> config.recorderPreviewEnabled, v -> config.recorderPreviewEnabled = v)
+                                            .controller(TickBoxControllerBuilder::create)
+                                            .build())
+                                    .option(Option.<Boolean>createBuilder()
+                                            .name(Component.literal("Preview Whole Route"))
+                                            .description(OptionDescription.of(Component.literal("Renders all steps at once instead of only the current step")))
+                                            .binding(false, () -> config.recorderPreviewWholeRoute, v -> config.recorderPreviewWholeRoute = v)
+                                            .controller(TickBoxControllerBuilder::create)
+                                            .build())
+                                    .build())
+                            .group(OptionGroup.createBuilder()
+                                    .name(Component.literal("Secrets"))
+                                    .description(OptionDescription.of(Component.literal("Controls secret display overlays, interaction reach, and hotbar switching")))
+                                    .option(Option.<Boolean>createBuilder()
+                                            .name(Component.literal("Secret Boxes/Labels"))
+                                            .description(OptionDescription.of(Component.literal("Renders highlight boxes and floating text on top of secret display entities")))
+                                            .binding(false, () -> config.recorderSecretOverlays, v -> config.recorderSecretOverlays = v)
+                                            .controller(TickBoxControllerBuilder::create)
+                                            .build())
+                                    .option(Option.<Boolean>createBuilder()
+                                            .name(Component.literal("Switch to Replay Hotbar on Stop"))
+                                            .description(OptionDescription.of(Component.literal("Automatically gives replay controls when stopping a recording")))
+                                            .binding(true, () -> config.recorderSwitchToReplayOnStop, v -> config.recorderSwitchToReplayOnStop = v)
+                                            .controller(TickBoxControllerBuilder::create)
+                                            .build())
+                                    .build())
+                            .build())
+                    *///? }
+                    ;
 
         }).generateScreen(parent);
     }

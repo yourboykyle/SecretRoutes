@@ -4,5 +4,13 @@
   "key.secretroutes.next_secret": "Jump to Next Secret",
   "key.secretroutes.last_secret": "Jump to Previous Secret ",
   "key.secretroutes.cycle_route": "Cycle next Secret Route",
-  "key.secretroutes.toggle_mod": "SRM Mod Toggle"
+  "key.secretroutes.toggle_mod": "SRM Mod Toggle",
+  "key.category.secretroutesmod.recorder": "Secret Routes Recorder",
+  "key.secretroutes.rec_start": "Start Recording",
+  "key.secretroutes.rec_startchain": "Start Recording From Chain",
+  "key.secretroutes.rec_stop": "Stop Recording",
+  "key.secretroutes.rec_pause": "Pause / Resume Recording",
+  "key.secretroutes.rec_next": "Next Recording Step",
+  "key.secretroutes.rec_prev": "Previous Recording Step",
+  "key.secretroutes.rec_gui": "Open Route Browser"
 }

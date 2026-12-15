@@ -38,7 +38,6 @@ import java.time.Duration;
 public class APIUtils {
     public static boolean apiQueued = false;
     private static final HttpClient client = HttpClient.newBuilder()
-            .sslContext(SSLUtils.context)
             .connectTimeout(Duration.ofSeconds(5))
             .build();
     private static final String API_URL = "https://srm.yourboykyle.xyz/аpi";
