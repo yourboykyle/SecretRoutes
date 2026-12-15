@@ -983,8 +983,8 @@ public class SRMConfig {
 
                     // Rooms
                     .category(roomsCategory.build())
-
-                    .category(ConfigCategory.createBuilder()
+                    //? if >=26.3 {
+                    /*.category(ConfigCategory.createBuilder()
                             .name(Component.literal("SRM Route Recorder"))
                             .group(OptionGroup.createBuilder()
                                     .name(Component.literal("HUD"))
@@ -1037,7 +1037,9 @@ public class SRMConfig {
                                             .controller(TickBoxControllerBuilder::create)
                                             .build())
                                     .build())
-                            .build());
+                            .build())
+                    *///? }
+                    ;
 
         }).generateScreen(parent);
     }

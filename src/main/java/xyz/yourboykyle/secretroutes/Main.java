@@ -20,7 +20,6 @@ package xyz.yourboykyle.secretroutes;
  */
 
 import net.fabricmc.api.ClientModInitializer;
-import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
@@ -34,7 +33,9 @@ import xyz.yourboykyle.secretroutes.dungeons.Room;
 import xyz.yourboykyle.secretroutes.dungeons.detection.DungeonScanner;
 import xyz.yourboykyle.secretroutes.dungeons.rendering.RenderingBackend;
 import xyz.yourboykyle.secretroutes.events.*;
-import xyz.yourboykyle.secretroutes.recorder.data.RouteStorage;
+//? if >=26.3 {
+/*import xyz.yourboykyle.secretroutes.recorder.data.RouteStorage;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
 import xyz.yourboykyle.secretroutes.recorder.recording.DungeonRouteTools;
 import xyz.yourboykyle.secretroutes.recorder.recording.RouteRecorder;
 import xyz.yourboykyle.secretroutes.recorder.relpay.ReplayManager;
@@ -42,6 +43,7 @@ import xyz.yourboykyle.secretroutes.recorder.ui.RecordingHud;
 import xyz.yourboykyle.secretroutes.recorder.world.DungeonWorldLoader;
 import xyz.yourboykyle.secretroutes.recorder.world.RecorderSecrets;
 import xyz.yourboykyle.secretroutes.recorder.world.RoomNameMapper;
+*///? }
 import xyz.yourboykyle.secretroutes.utils.*;
 import xyz.yourboykyle.secretroutes.utils.autoupdate.UpdateManager;
 
@@ -98,7 +100,9 @@ public class Main implements ClientModInitializer {
         DungeonUtil.init();
         DungeonScanner.init();
 
-        initRecorder();
+        //? if >=26.3 {
+        /*initRecorder();
+        *///? }
         initKeybinds();
         initEvents();
         initCommands();
@@ -156,7 +160,8 @@ public class Main implements ClientModInitializer {
         new File(tmp, "update.sh").delete();
     }
 
-    private static void initRecorder() {
+    //? if >=26.3 {
+    /*private static void initRecorder() {
         RouteStorage.init();
         RoomNameMapper.load();
         DungeonWorldLoader.init();
@@ -172,6 +177,7 @@ public class Main implements ClientModInitializer {
             RouteRecorder.reset();
         });
     }
+    *///? }
 
     private static void initKeybinds() {
         SRMKeybinds.init();
@@ -223,8 +229,10 @@ public class Main implements ClientModInitializer {
     }
 
     private static void initCommands() {
-        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
+        //? if >=26.3 {
+        /*ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
                 DungeonRouteCommand.register(dispatcher));
+        *///? }
         ChangeColorProfile.register();
         ChangeRoute.register();
         Debug.register();

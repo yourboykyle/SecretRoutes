@@ -27,7 +27,9 @@ import xyz.yourboykyle.secretroutes.Main;
 import xyz.yourboykyle.secretroutes.config.SRMConfig;
 import xyz.yourboykyle.secretroutes.dungeons.SecretUtils;
 import xyz.yourboykyle.secretroutes.dungeons.detection.DungeonScanner;
-import xyz.yourboykyle.secretroutes.recorder.ui.RoutePreviewRenderer;
+//? if >=26.3 {
+/*import xyz.yourboykyle.secretroutes.recorder.ui.RoutePreviewRenderer;
+*///? }
 import xyz.yourboykyle.secretroutes.utils.EtherwarpAimAssist;
 import xyz.yourboykyle.secretroutes.utils.LocationUtils;
 import xyz.yourboykyle.secretroutes.utils.LogUtils;
@@ -38,7 +40,9 @@ public class OnWorldRender {
 
     public static void onRenderWorld() {
         try {
-            RoutePreviewRenderer.render();
+            //? if >=26.3 {
+            /*RoutePreviewRenderer.render();
+            *///? }
 
             if (!LocationUtils.isInDungeons() || !SRMConfig.get().modEnabled || Main.currentRoom == null
                     || !DungeonScanner.shouldRenderCurrentRoom()) {
