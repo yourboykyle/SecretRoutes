@@ -132,8 +132,6 @@ public class FileUtils {
     public static void downloadFile(File outputFile, URL url) throws IOException {
         HttpsURLConnection connection = (HttpsURLConnection) url.openConnection();
 
-        connection.setSSLSocketFactory(SSLUtils.getSSLSocketFactory());
-
         InputStream inputStream = connection.getInputStream();
         OutputStream outputStream = Files.newOutputStream(outputFile.toPath());
         IOUtils.copy(inputStream, outputStream);
