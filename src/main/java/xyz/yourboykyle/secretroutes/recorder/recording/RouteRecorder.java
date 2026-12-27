@@ -7,6 +7,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
@@ -105,6 +106,7 @@ public final class RouteRecorder {
 
     public static void reset() {
         restoreRecordingWorld();
+        DungeonRouteTools.clearMemory();
         RecorderSecrets.clearEntities();
         mode = Mode.IDLE;
         session = null;
@@ -193,6 +195,13 @@ public final class RouteRecorder {
             RecordingUtil.err(p, "anchor not found");
             return;
         }
+
+        if (p.isSpectator()) {
+            p.setGameMode(GameType.SURVIVAL);
+            p.getAbilities().mayfly = true;
+            p.onUpdateAbilities();
+        }
+        DungeonRouteTools.syncPlayerState(p);
 
         if (clearRollbackJournal) RECORD_ORIGINAL_BLOCKS.clear();
         recordLevel = p.level();
@@ -293,6 +302,14 @@ public final class RouteRecorder {
 
     public static void recordTnt(BlockPos pos) {
         recordEvent(RouteData.EventType.TNT, Vec3.atLowerCornerOf(pos), "");
+    }
+
+    public static void removeTnt(BlockPos pos) {
+        if (!active()) return;
+        session.removeLastEvent(
+                RouteData.EventType.TNT,
+                RoomRoutes.toRelative(Vec3.atLowerCornerOf(pos), activeAnchor, appliedRotation)
+        );
     }
 
     public static void recordPlace(BlockPos pos) {

@@ -1,5 +1,7 @@
 package xyz.yourboykyle.secretroutes.recorder.recording;
 
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
 import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
@@ -13,6 +15,7 @@ import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -21,6 +24,10 @@ import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.ai.attributes.Attribute;
+import net.minecraft.world.entity.ai.attributes.AttributeInstance;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEnderpearl;
@@ -28,17 +35,23 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.CustomData;
+import net.minecraft.world.item.component.ItemLore;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.core.Holder;
+import xyz.yourboykyle.secretroutes.Main;
+import xyz.yourboykyle.secretroutes.config.SRMConfig;
 import xyz.yourboykyle.secretroutes.recorder.data.RecordingUtil;
 import xyz.yourboykyle.secretroutes.recorder.data.RouteData.SecretType;
 import xyz.yourboykyle.secretroutes.recorder.relpay.ReplayController;
 import xyz.yourboykyle.secretroutes.recorder.relpay.ReplayManager;
 import xyz.yourboykyle.secretroutes.recorder.ui.RecordingScreen;
+import xyz.yourboykyle.secretroutes.recorder.world.DungeonWorldLoader;
 import xyz.yourboykyle.secretroutes.recorder.world.EtherwarpCalc;
 import xyz.yourboykyle.secretroutes.recorder.world.RecorderSecrets;
 
@@ -46,31 +59,87 @@ import java.util.*;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 public final class DungeonRouteTools {
-    private static final double ETHERWARP_RANGE = 61.0, AOTV_RANGE = 12.0;
 
-    private static final double BONZO_SPEED = 0.75, BONZO_H = 1.425, BONZO_V = 0.725, BONZO_AFFECT = 5.5;
+    private static final double
+            ETHERWARP_RANGE = 61.0,
+            AOTV_RANGE = 12.0,
+            AUTOSTEP_BONUS = 0.6;
+
+    private static final double
+            BONZO_SPEED = 0.75,
+            BONZO_H = 1.425,
+            BONZO_V = 0.725,
+            BONZO_AFFECT = 5.5;
 
     private static final int BONZO_MAX_TICKS = 40;
 
     private static final long BONZO_COOLDOWN_MS = 200L;
 
-    private static final int SUPERBOOM_MAX_BLOCKS = 64, SUPERBOOM_MAX_RADIUS = 8;
+    private static final int
+            SUPERBOOM_MAX_BLOCKS = 256,
+            SUPERBOOM_MAX_RADIUS = 8,
+            SUPERBOOM_MAX_DEPTH = 3;
+
+    private static final int
+            DUNGEONBREAKER_MAX_CHARGES = 20,
+            DUNGEONBREAKER_REGEN_TICKS = 10,
+            DUNGEONBREAKER_RESPAWN_TICKS = 200;
+
+    private static final Identifier SPEED_MOD_ID = Identifier.fromNamespaceAndPath(Main.MODID, "recorder_speed");
+
+    private static final Identifier AUTOSTEP_MOD_ID = Identifier.fromNamespaceAndPath(Main.MODID, "recorder_autostep");
 
     private static final Map<BlockPos, Map<BlockPos, BlockState>> SUPERBOOM_MEMORY = new HashMap<>();
-
     private static final Map<BlockPos, Display.BlockDisplay> TNT_DISPLAYS = new HashMap<>();
-
+    private static final Map<BlockPos, BrokenBlock> BROKEN_BLOCKS = new LinkedHashMap<>();
+    private static final Map<UUID, Integer> DUNGEONBREAKER_CHARGES = new HashMap<>();
+    private static final Deque<PlankBreak> PLANK_BREAKS = new ArrayDeque<>();
+    private static final Deque<PlankPlace> PLANK_PLACES = new ArrayDeque<>();
     private static final Map<UUID, Long> BONZO_COOLDOWNS = new HashMap<>();
-
     private static final List<BonzoBalloon> ACTIVE_BALLOONS = new ArrayList<>();
+
+    private static long serverTicks;
+    private static boolean wasAttackDown;
 
     private DungeonRouteTools() {
     }
 
     public static void init() {
-        ServerTickEvents.END_SERVER_TICK.register(_ -> tickBalloons());
+        ServerTickEvents.END_SERVER_TICK.register(server -> {
+            serverTicks++;
+            if (serverTicks % DUNGEONBREAKER_REGEN_TICKS == 0) {
+                DUNGEONBREAKER_CHARGES.replaceAll((_, c) -> Math.min(DUNGEONBREAKER_MAX_CHARGES, c + 1));
+            }
+            tickBalloons();
+            tickBrokenBlocks();
+            server.getPlayerList().getPlayers().forEach(DungeonRouteTools::syncPlayerState);
+        });
+
+        ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+            boolean attackDown = mc.options.keyAttack.isDown();
+            if (attackDown && !wasAttackDown
+                    && mc.player != null
+                    && mc.gui.screen() == null
+                    && mc.hitResult != null
+                    && mc.hitResult.getType() == HitResult.Type.MISS
+                    && Tool.fromStack(mc.player.getMainHandItem()).filter(t -> t == Tool.PLANK).isPresent()) {
+                MinecraftServer server = mc.getSingleplayerServer();
+                UUID id = mc.player.getUUID();
+                if (server != null) {
+                    server.execute(() -> {
+                        ServerPlayer sp = server.getPlayerList().getPlayer(id);
+                        if (sp != null) revertLastPlankBreak(sp);
+                    });
+                }
+            }
+            wasAttackDown = attackDown;
+        });
+
+        ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, _, _) ->
+                !(entity instanceof ServerPlayer sp && inRouteDimension(sp)));
 
         UseItemCallback.EVENT.register((player, level, hand) -> {
             if (hand != InteractionHand.MAIN_HAND || !(player instanceof ServerPlayer sp))
@@ -78,12 +147,13 @@ public final class DungeonRouteTools {
 
             Optional<Tool> held = Tool.fromStack(sp.getItemInHand(hand));
 
+            if (canRevertSuperboomWith(held) && tryRevertSuperboom(sp, sp.level(), null))
+                return InteractionResult.FAIL;
+
             if (held.isEmpty() || held.get() == Tool.STONK) {
-                if (tryRevertSuperboom(sp, sp.level())) return InteractionResult.FAIL;
                 if (RecorderSecrets.tryInteract(sp)) return InteractionResult.FAIL;
             }
-            if (held.isPresent()) return onItemUse(sp, hand, held.get());
-            return InteractionResult.PASS;
+            return held.map(t -> onItemUse(sp, hand, t)).orElse(InteractionResult.PASS);
         });
 
         UseBlockCallback.EVENT.register((player, level, hand, hit) -> {
@@ -92,15 +162,16 @@ public final class DungeonRouteTools {
 
             Optional<Tool> held = Tool.fromStack(sp.getItemInHand(hand));
 
+            if (canRevertSuperboomWith(held) && tryRevertSuperboom(sp, sp.level(), hit))
+                return InteractionResult.FAIL;
+
             boolean isPlacementTool = held.filter(t ->
                     t == Tool.SUPERBOOM || t == Tool.PLANK || t == Tool.AOTV).isPresent();
 
             if (!isPlacementTool) {
-                if (tryRevertSuperboom(sp, sp.level())) return InteractionResult.FAIL;
                 if (RecorderSecrets.tryInteract(sp)) return InteractionResult.FAIL;
 
                 BlockState clicked = level.getBlockState(hit.getBlockPos());
-
                 if (clicked.is(Blocks.CHEST) || clicked.is(Blocks.TRAPPED_CHEST) || clicked.is(Blocks.LEVER)) {
                     if (RouteRecorder.active()) {
                         RouteRecorder.recordSecret(sp, SecretType.INTERACT, hit.getBlockPos());
@@ -109,9 +180,7 @@ public final class DungeonRouteTools {
                 }
             }
 
-            if (held.isPresent()) return onBlockUse(sp, hand, hit, held.get());
-
-            return InteractionResult.PASS;
+            return held.map(t -> onBlockUse(sp, hand, hit, t)).orElse(InteractionResult.PASS);
         });
 
         AttackBlockCallback.EVENT.register((player, _, _, pos, _) -> {
@@ -119,19 +188,41 @@ public final class DungeonRouteTools {
 
             Optional<Tool> held = heldTool(sp);
             boolean isStonk = held.filter(t -> t == Tool.STONK).isPresent();
-
-            if (!isStonk && !sp.isCreative()) return InteractionResult.PASS;
+            boolean isPlank = held.filter(t -> t == Tool.PLANK).isPresent();
+            if (!isStonk && !isPlank && !sp.isCreative()) return InteractionResult.PASS;
             if (isStonk) refillTool(sp, InteractionHand.MAIN_HAND, Tool.STONK);
+            if (isPlank) refillTool(sp, InteractionHand.MAIN_HAND, Tool.PLANK);
 
             ServerLevel sl = sp.level();
             BlockPos imm = pos.immutable();
             BlockState st = sl.getBlockState(imm);
 
-            if (st.isAir() || st.is(Blocks.BEDROCK)) return InteractionResult.SUCCESS;
+            if (st.isAir() || st.is(Blocks.BEDROCK) || !st.getFluidState().isEmpty()) return InteractionResult.SUCCESS;
+            if (isPlank) {
+                BROKEN_BLOCKS.remove(imm);
+                PLANK_BREAKS.push(new PlankBreak(sl, imm, st));
+                setBlockSilent(sl, imm, Blocks.AIR.defaultBlockState());
+                return InteractionResult.SUCCESS;
+            }
+            if (isStonk) {
+                int charges = DUNGEONBREAKER_CHARGES.getOrDefault(sp.getUUID(), DUNGEONBREAKER_MAX_CHARGES);
+                if (charges <= 0) {
+                    sp.sendSystemMessage(RecordingUtil.text("Out of charges!", ChatFormatting.RED), true);
+                    return InteractionResult.SUCCESS;
+                }
+                int remaining = charges - 1;
+                DUNGEONBREAKER_CHARGES.put(sp.getUUID(), remaining);
+                sp.sendSystemMessage(
+                        RecordingUtil.text("Dungeonbreaker Charges: " + remaining + "/" + DUNGEONBREAKER_MAX_CHARGES, ChatFormatting.GOLD),
+                        true);
+            }
             if (st.is(Blocks.TNT)) restoreSuperboom(sl, imm);
 
             RouteRecorder.trackBlockChange(sl, imm, Blocks.AIR.defaultBlockState());
-            if (isStonk) RouteRecorder.recordMine(imm);
+            if (isStonk) {
+                RouteRecorder.recordMine(imm);
+                scheduleBlockRespawn(sl, imm, st);
+            }
             return InteractionResult.SUCCESS;
         });
 
@@ -142,6 +233,69 @@ public final class DungeonRouteTools {
         });
     }
 
+    private static boolean canRevertSuperboomWith(Optional<Tool> held) {
+        return held.isEmpty() || held.get() == Tool.STONK || held.get() == Tool.SUPERBOOM;
+    }
+
+    public static boolean inRouteDimension(ServerPlayer p) {
+        return p != null && p.level().dimension().equals(DungeonWorldLoader.ROUTE_DIMENSION);
+    }
+
+    public static void syncPlayerState(ServerPlayer p) {
+        if (p == null) return;
+        if (!inRouteDimension(p)) {
+            clearPlayerModifiers(p);
+            return;
+        }
+
+        SRMConfig cfg = SRMConfig.get();
+        double speedMult = (Math.clamp(cfg.recorderPlayerSpeed, 50, 1000) - 100) / 100.0;
+        syncModifier(p, Attributes.MOVEMENT_SPEED, SPEED_MOD_ID,
+                Math.abs(speedMult) >= 1.0e-6, speedMult, AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL);
+
+        syncModifier(p, Attributes.STEP_HEIGHT, AUTOSTEP_MOD_ID,
+                cfg.recorderAutostepTalisman && !p.isShiftKeyDown(), AUTOSTEP_BONUS, AttributeModifier.Operation.ADD_VALUE);
+
+        if (p.getFoodData().getFoodLevel() < 20) p.getFoodData().setFoodLevel(20);
+        if (p.getHealth() < p.getMaxHealth()) p.setHealth(p.getMaxHealth());
+        if (!p.isSpectator() && p.getY() < -40.0) {
+            Optional.ofNullable(DungeonWorldLoader.loadedContext()).ifPresent(ctx -> {
+                BlockPos landing = ctx.landingPos();
+                p.setDeltaMovement(Vec3.ZERO);
+                p.resetFallDistance();
+                p.teleportTo(p.level(), landing.getX() + 0.5, landing.getY(), landing.getZ() + 0.5,
+                        Set.of(), p.getYRot(), p.getXRot(), false);
+            });
+        }
+    }
+
+    public static void clearPlayerModifiers(ServerPlayer p) {
+        if (p == null) return;
+        removeModifier(p, Attributes.MOVEMENT_SPEED, SPEED_MOD_ID);
+        removeModifier(p, Attributes.STEP_HEIGHT, AUTOSTEP_MOD_ID);
+    }
+
+    private static void syncModifier(
+            ServerPlayer p, Holder<Attribute> attr, Identifier id,
+            boolean active, double amount, AttributeModifier.Operation op
+    ) {
+        AttributeInstance inst = p.getAttribute(attr);
+        if (inst == null) return;
+        if (!active) {
+            if (inst.hasModifier(id)) inst.removeModifier(id);
+            return;
+        }
+        AttributeModifier cur = inst.getModifier(id);
+        if (cur == null || cur.operation() != op || Math.abs(cur.amount() - amount) > 1.0e-6) {
+            inst.addOrUpdateTransientModifier(new AttributeModifier(id, amount, op));
+        }
+    }
+
+    private static void removeModifier(ServerPlayer p, Holder<Attribute> attr, Identifier id) {
+        AttributeInstance inst = p.getAttribute(attr);
+        if (inst != null && inst.hasModifier(id)) inst.removeModifier(id);
+    }
+
     public static Optional<Tool> heldTool(ServerPlayer p) {
         return p == null
                 ? Optional.empty()
@@ -150,46 +304,137 @@ public final class DungeonRouteTools {
 
     public static void clearMemory() {
         SUPERBOOM_MEMORY.clear();
-        for (Display.BlockDisplay d : TNT_DISPLAYS.values()) {
-            if (!d.isRemoved()) d.remove(Entity.RemovalReason.DISCARDED);
-        }
+        BROKEN_BLOCKS.clear();
+        DUNGEONBREAKER_CHARGES.clear();
+        PLANK_BREAKS.clear();
+        PLANK_PLACES.clear();
+        TNT_DISPLAYS.values().stream()
+                .filter(d -> !d.isRemoved())
+                .forEach(d -> d.remove(Entity.RemovalReason.DISCARDED));
         TNT_DISPLAYS.clear();
-        for (BonzoBalloon b : ACTIVE_BALLOONS) {
-            if (!b.entity.isRemoved()) b.entity.remove(Entity.RemovalReason.DISCARDED);
-        }
+        ACTIVE_BALLOONS.stream()
+                .map(b -> b.entity)
+                .filter(e -> !e.isRemoved())
+                .forEach(e -> e.remove(Entity.RemovalReason.DISCARDED));
         ACTIVE_BALLOONS.clear();
     }
 
-    private static boolean tryRevertSuperboom(ServerPlayer player, ServerLevel level) {
+    private static void setBlockSilent(ServerLevel level, BlockPos pos, BlockState newState) {
+        BlockState oldState = level.getBlockState(pos);
+        level.setBlock(pos, newState, 3);
+        level.sendBlockUpdated(pos, oldState, newState, 3);
+    }
+
+    private static void revertLastPlankBreak(ServerPlayer p) {
+        if (PLANK_BREAKS.isEmpty()) {
+            RecordingUtil.info(p, "no plank breaks to revert");
+            return;
+        }
+        PlankBreak b = PLANK_BREAKS.pop();
+        setBlockSilent(b.level(), b.pos(), b.originalState());
+        RecordingUtil.warn(p, "reverted block break");
+    }
+
+    private static void revertLastPlankPlace(ServerPlayer p) {
+        if (PLANK_PLACES.isEmpty()) {
+            RecordingUtil.info(p, "no plank places to revert");
+            return;
+        }
+        PlankPlace placed = PLANK_PLACES.pop();
+        setBlockSilent(placed.level(), placed.pos(), Blocks.AIR.defaultBlockState());
+        RecordingUtil.warn(p, "reverted block place");
+    }
+
+    private static void scheduleBlockRespawn(ServerLevel level, BlockPos pos, BlockState state) {
+        BROKEN_BLOCKS.remove(pos);
+        BROKEN_BLOCKS.put(pos, new BrokenBlock(level, pos, state, serverTicks + DUNGEONBREAKER_RESPAWN_TICKS));
+
+        Iterator<Map.Entry<BlockPos, BrokenBlock>> it = BROKEN_BLOCKS.entrySet().iterator();
+        while (BROKEN_BLOCKS.size() > DUNGEONBREAKER_MAX_CHARGES && it.hasNext()) {
+            BrokenBlock oldest = it.next().getValue();
+            it.remove();
+            restoreBrokenBlock(oldest);
+        }
+    }
+
+    private static void tickBrokenBlocks() {
+        if (BROKEN_BLOCKS.isEmpty()) return;
+        Iterator<Map.Entry<BlockPos, BrokenBlock>> it = BROKEN_BLOCKS.entrySet().iterator();
+        while (it.hasNext()) {
+            BrokenBlock b = it.next().getValue();
+            if (b.restoreAtTick() <= serverTicks) {
+                it.remove();
+                restoreBrokenBlock(b);
+            }
+        }
+    }
+
+    private static void restoreBrokenBlock(BrokenBlock b) {
+        if (b.level().getBlockState(b.pos()).isAir()) {
+            RouteRecorder.trackBlockChange(b.level(), b.pos(), b.originalState());
+        }
+    }
+
+    private static boolean tryRevertSuperboom(ServerPlayer player, ServerLevel level, BlockHitResult blockHit) {
         if (TNT_DISPLAYS.isEmpty()) return false;
         Vec3 eye = player.getEyePosition();
         Vec3 look = player.getLookAngle().normalize();
+        double maxDist = (blockHit != null && blockHit.getType() != HitResult.Type.MISS)
+                ? Math.min(5.0, eye.distanceTo(blockHit.getLocation()) + 0.05)
+                : 5.0;
+        Vec3 rayEnd = eye.add(look.scale(maxDist));
 
-        BlockPos best = null;
-        double bestDist = 5.0;
-        for (BlockPos pos : TNT_DISPLAYS.keySet()) {
-            Vec3 center = Vec3.atCenterOf(pos);
-            double dist = eye.distanceTo(center);
-            if (dist > 5.0) continue;
-            if (look.dot(center.subtract(eye).normalize()) < 0.85) continue;
-            if (dist < bestDist) {
-                bestDist = dist;
-                best = pos;
-            }
-        }
-        if (best == null) return false;
+        Optional<BlockPos> hit = TNT_DISPLAYS.keySet().stream()
+                .map(pos -> {
+                    AABB box = new AABB(pos.getX(), pos.getY(), pos.getZ(),
+                            pos.getX() + 1.0, pos.getY() + 1.0, pos.getZ() + 1.0);
+                    Optional<Vec3> pt = box.contains(eye) ? Optional.of(eye) : box.clip(eye, rayEnd);
+                    return pt.map(v -> Map.entry(pos, eye.distanceTo(v)));
+                })
+                .flatMap(Optional::stream)
+                .min(Comparator.comparingDouble(Map.Entry::getValue))
+                .map(Map.Entry::getKey);
 
-        Display.BlockDisplay display = TNT_DISPLAYS.remove(best);
-        if (display != null && !display.isRemoved()) {
-            display.remove(Entity.RemovalReason.DISCARDED);
-        }
-        restoreSuperboom(level, best);
+        if (hit.isEmpty()) return false;
+        BlockPos target = hit.get();
+
+        Optional.ofNullable(TNT_DISPLAYS.remove(target))
+                .filter(d -> !d.isRemoved())
+                .ifPresent(d -> d.remove(Entity.RemovalReason.DISCARDED));
+        restoreSuperboom(level, target);
+        RouteRecorder.removeTnt(target);
         RecordingUtil.warn(player, "superboom reverted");
         return true;
     }
 
+    public static void saveHotbar(ServerPlayer p) {
+        if (p == null) return;
+        SRMConfig.get().recorderHotbar = IntStream.range(0, 9)
+                .mapToObj(i -> Tool.fromStack(p.getInventory().getItem(i)).map(Tool::id).orElse(""))
+                .collect(Collectors.toCollection(ArrayList::new));
+        SRMConfig.HANDLER.save();
+        RecordingUtil.ok(p, "hotbar saved");
+    }
+
+    public static void resetHotbar(ServerPlayer p) {
+        SRMConfig.get().recorderHotbar = new ArrayList<>();
+        SRMConfig.HANDLER.save();
+        if (p != null) {
+            giveRecordingInventory(p);
+            RecordingUtil.ok(p, "hotbar reset");
+        }
+    }
+
     public static void giveRecordingInventory(ServerPlayer p) {
-        giveHotbar(p, Arrays.stream(Tool.values()).filter(t -> t.recordingBar).toList());
+        List<String> saved = SRMConfig.get().recorderHotbar;
+        if (saved == null || saved.isEmpty()) {
+            giveHotbar(p, Arrays.stream(Tool.values()).filter(t -> t.recordingBar).toList());
+        } else {
+            for (int i = 0; i < 9; i++) {
+                String id = i < saved.size() ? saved.get(i) : "";
+                p.getInventory().setItem(i, Tool.fromId(id).map(Tool::createStack).orElse(ItemStack.EMPTY));
+            }
+        }
         p.getAbilities().mayfly = true;
         p.onUpdateAbilities();
         p.inventoryMenu.sendAllDataToRemote();
@@ -291,7 +536,12 @@ public final class DungeonRouteTools {
                 RecordingUtil.ok(sp, "recording items");
                 yield InteractionResult.FAIL;
             }
-            case STONK, SUPERBOOM, PLANK -> InteractionResult.PASS;
+            case PLANK -> {
+                revertLastPlankPlace(sp);
+                refillTool(sp, hand, Tool.PLANK);
+                yield InteractionResult.FAIL;
+            }
+            case STONK, SUPERBOOM -> InteractionResult.PASS;
         };
     }
 
@@ -310,8 +560,9 @@ public final class DungeonRouteTools {
                 BlockPos pos = hit.getBlockPos().relative(hit.getDirection()).immutable();
                 ServerLevel sl = sp.level();
                 if (sl.isEmptyBlock(pos)) {
-                    RouteRecorder.trackBlockChange(sl, pos, Blocks.OAK_PLANKS.defaultBlockState());
-                    RouteRecorder.recordPlace(pos);
+                    BROKEN_BLOCKS.remove(pos);
+                    PLANK_PLACES.push(new PlankPlace(sl, pos));
+                    setBlockSilent(sl, pos, Blocks.OAK_PLANKS.defaultBlockState());
                 }
                 refillTool(sp, hand, Tool.PLANK);
                 yield InteractionResult.FAIL;
@@ -410,7 +661,7 @@ public final class DungeonRouteTools {
             BlockPos cur = queue.poll();
             if (!visited.add(cur)) continue;
             if (cur.distManhattan(seed) > SUPERBOOM_MAX_RADIUS * 2) continue;
-            if (Math.abs(axisCoord(cur, normalAxis) - seedNormal) > 1) continue;
+            if (Math.abs(axisCoord(cur, normalAxis) - seedNormal) > SUPERBOOM_MAX_DEPTH) continue;
             if (!isWeakWallBlock(level, cur)) continue;
 
             onClearBlock.accept(cur);
@@ -422,11 +673,12 @@ public final class DungeonRouteTools {
             }
             for (int sign : new int[]{-1, 1}) {
                 BlockPos next = cur.offset(
-                        normalStep[0] * sign,
-                        normalStep[1] * sign,
-                        normalStep[2] * sign)
+                                normalStep[0] * sign,
+                                normalStep[1] * sign,
+                                normalStep[2] * sign)
                         .immutable();
-                if (!visited.contains(next) && Math.abs(axisCoord(next, normalAxis) - seedNormal) <= 1
+                if (!visited.contains(next)
+                        && Math.abs(axisCoord(next, normalAxis) - seedNormal) <= SUPERBOOM_MAX_DEPTH
                         && isWeakWallBlock(level, next)) {
                     queue.add(next);
                 }
@@ -541,21 +793,44 @@ public final class DungeonRouteTools {
         return !l.getBlockState(p).getCollisionShape(l, p).isEmpty();
     }
 
+    private static boolean canStandAt(ServerLevel level, ServerPlayer p, BlockPos feet) {
+        if (isSolid(level, feet) || isSolid(level, feet.above())) return false;
+        double cx = feet.getX() + 0.5, cy = feet.getY(), cz = feet.getZ() + 0.5;
+        AABB box = new AABB(cx - 0.3, cy, cz - 0.3, cx + 0.3, cy + 1.8, cz + 0.3).deflate(1.0e-4);
+        return level.noCollision(p, box);
+    }
+
+    private static void teleportPlayer(ServerPlayer p, ServerLevel level, BlockPos feet) {
+        p.setDeltaMovement(Vec3.ZERO);
+        p.resetFallDistance();
+        p.connection.send(new ClientboundSetEntityMotionPacket(p));
+        p.teleportTo(level, feet.getX() + 0.5, feet.getY(), feet.getZ() + 0.5,
+                Set.of(), p.getYRot(), p.getXRot(), false);
+    }
+
     private static void teleportForward(ServerPlayer p, ServerLevel level, double maxDist) {
         Vec3 eye = p.getEyePosition(), dir = p.getLookAngle().normalize();
-        Vec3 safe = null;
-        for (double d = 0.5; d <= maxDist; d += 0.25) {
+        BlockHitResult hit = level.clip(new ClipContext(
+                eye, eye.add(dir.scale(maxDist)),
+                ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p));
+        double maxReach = hit.getType() == HitResult.Type.MISS
+                ? maxDist
+                : Math.max(0.0, hit.getLocation().distanceTo(eye) - 0.05);
+
+        BlockPos safe = null;
+        for (double d = 0.25; d <= maxReach; d += 0.25) {
             Vec3 cand = eye.add(dir.scale(d));
+            BlockPos rayPos = BlockPos.containing(cand);
+            if (isSolid(level, rayPos)) break;
+
             BlockPos feet = BlockPos.containing(cand.x, cand.y - 1.0, cand.z);
-            if (isSolid(level, feet) || isSolid(level, feet.above())) break;
-            safe = new Vec3(cand.x, feet.getY(), cand.z);
+            if (canStandAt(level, p, feet)) safe = feet;
+            else if (canStandAt(level, p, rayPos)) safe = rayPos;
+            else if (dir.y > 0.2 && canStandAt(level, p, feet.below())) safe = feet.below();
         }
         if (safe != null) {
-            p.teleportTo(level,
-                    safe.x, safe.y, safe.z,
-                    Set.of(), p.getYRot(), p.getXRot(),
-                    false);
-            RouteRecorder.recordEtherwarp(BlockPos.containing(safe).below());
+            teleportPlayer(p, level, safe);
+            RouteRecorder.recordEtherwarp(safe.below());
         }
     }
 
@@ -593,13 +868,9 @@ public final class DungeonRouteTools {
     private static void etherwarp(ServerPlayer p, ServerLevel level) {
         EtherwarpCalc.EtherPos hit = EtherwarpCalc.getEtherPos(level, p, ETHERWARP_RANGE);
         if (!hit.succeeded()) return;
-        BlockPos target = hit.pos(), feet = target.above(), head = target.above(2);
-        if (isSolid(level, feet) || isSolid(level, head)) return;
-        p.teleportTo(level,
-                feet.getX() + 0.5, feet.getY(),
-                feet.getZ() + 0.5, Set.of(),
-                p.getYRot(), p.getXRot(),
-                false);
+        BlockPos target = hit.pos(), feet = target.above();
+        if (isSolid(level, feet) || isSolid(level, target.above(2))) return;
+        teleportPlayer(p, level, feet);
         RouteRecorder.recordEtherwarp(target);
     }
 
@@ -613,6 +884,7 @@ public final class DungeonRouteTools {
         Map<BlockPos, BlockState> broken = new HashMap<>();
 
         applySuperboomClear(level, placed, hit.getDirection(), cur -> {
+            BROKEN_BLOCKS.remove(cur);
             broken.put(cur, level.getBlockState(cur));
             RouteRecorder.trackBlockChange(level, cur, Blocks.AIR.defaultBlockState());
         });
@@ -625,11 +897,15 @@ public final class DungeonRouteTools {
     }
 
     public static void spawnTntDisplay(ServerLevel level, BlockPos pos) {
+        BlockPos imm = pos.immutable();
+        Display.BlockDisplay prev = TNT_DISPLAYS.remove(imm);
+        if (prev != null && !prev.isRemoved()) prev.remove(Entity.RemovalReason.DISCARDED);
+
         Display.BlockDisplay display = new Display.BlockDisplay(EntityTypes.BLOCK_DISPLAY, level);
         display.setBlockState(Blocks.TNT.defaultBlockState());
-        display.setPos(pos.getX(), pos.getY(), pos.getZ());
+        display.setPos(imm.getX(), imm.getY(), imm.getZ());
         level.addFreshEntity(display);
-        TNT_DISPLAYS.put(pos.immutable(), display);
+        TNT_DISPLAYS.put(imm, display);
     }
 
     private static void bonzo(ServerPlayer p) {
@@ -763,7 +1039,19 @@ public final class DungeonRouteTools {
             CompoundTag tag = new CompoundTag();
             tag.putString(KEY, id);
             s.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
+            if (this == PLANK) {
+                s.set(DataComponents.LORE, new ItemLore(List.of(
+                        loreLine("Left Click - Break Block"),
+                        loreLine("Right Click - Place Block"),
+                        loreLine("Left Click Air - Revert Last Block Break"),
+                        loreLine("Right Click Air - Revert Last Block Place")
+                )));
+            }
             return s;
+        }
+
+        private static Component loreLine(String text) {
+            return Component.literal(text).withStyle(st -> st.withColor(ChatFormatting.GRAY).withItalic(false));
         }
     }
 
@@ -782,5 +1070,14 @@ public final class DungeonRouteTools {
             this.pos = start;
             this.direction = direction;
         }
+    }
+
+    private record BrokenBlock(ServerLevel level, BlockPos pos, BlockState originalState, long restoreAtTick) {
+    }
+
+    private record PlankBreak(ServerLevel level, BlockPos pos, BlockState originalState) {
+    }
+
+    private record PlankPlace(ServerLevel level, BlockPos pos) {
     }
 }

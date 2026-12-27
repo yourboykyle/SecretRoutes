@@ -27,6 +27,7 @@ import org.jetbrains.annotations.Nullable;
 import xyz.yourboykyle.secretroutes.dungeons.detection.Rotations;
 import xyz.yourboykyle.secretroutes.recorder.data.RecordingUtil;
 import xyz.yourboykyle.secretroutes.recorder.data.RoomRoutes;
+import xyz.yourboykyle.secretroutes.recorder.data.RouteData.EventType;
 import xyz.yourboykyle.secretroutes.recorder.data.RouteData.Frame;
 import xyz.yourboykyle.secretroutes.recorder.data.RouteData.Recording;
 import xyz.yourboykyle.secretroutes.recorder.data.RouteData.RouteEvent;
@@ -40,7 +41,8 @@ public final class ReplayController {
 
     public enum Mode {
         MAIN("Mode: Main"),
-        GHOST("Mode: Ghost");
+        GHOST_ROUTE("Mode: Ghost Route"),
+        GHOST("Mode: Ghost Step");
 
         public final String label;
 
@@ -48,23 +50,35 @@ public final class ReplayController {
             this.label = label;
         }
 
+        public boolean isGhost() {
+            return this != MAIN;
+        }
+
         public Mode toggle() {
-            return this == MAIN ? GHOST : MAIN;
+            return switch (this) {
+                case MAIN -> GHOST_ROUTE;
+                case GHOST_ROUTE -> GHOST;
+                case GHOST -> MAIN;
+            };
         }
     }
 
     private final ServerPlayer requester;
     private final FakePlayer fake;
     private final Mode mode;
-    private final List<Frame> frames;
-    private final List<RouteEvent> events;
+    private final List<Recording> sequence;
     private final Vec3 anchor;
     private final Rotations rotation;
     private final ServerLevel level;
     private final Consumer<ReplayController> onFinished;
     private final Map<BlockPos, BlockState> modifiedBlocks = new LinkedHashMap<>();
+    private final Map<BlockPos, ScheduledRestore> scheduledRestores = new LinkedHashMap<>();
+    private List<Frame> frames;
+    private List<RouteEvent> events;
+    private int seqIndex;
     private int cursor;
     private int simTick;
+    private int totalSimTick;
     private boolean paused;
     private float speed = 1.0f;
     private float tickAccumulator;
@@ -73,14 +87,27 @@ public final class ReplayController {
             ServerPlayer requester, Recording rec, Vec3 anchor, Rotations rotation,
             Mode mode, Consumer<ReplayController> onFinished
     ) {
+        this(requester, List.of(Objects.requireNonNull(rec, "rec")), anchor, rotation, mode, onFinished);
+    }
+
+    public ReplayController(
+            ServerPlayer requester, List<Recording> recordings, Vec3 anchor, Rotations rotation,
+            Mode mode, Consumer<ReplayController> onFinished
+    ) {
         this.requester = Objects.requireNonNull(requester, "requester");
         this.mode = mode == null ? Mode.MAIN : mode;
         this.level = requester.level() instanceof ServerLevel sl
                 ? sl
                 : requester.level().getServer().overworld();
 
-        this.frames = rec.frames();
-        this.events = rec.events();
+        this.sequence = Objects.requireNonNull(recordings, "recordings").stream()
+                .filter(Objects::nonNull)
+                .toList();
+        if (this.sequence.isEmpty()) throw new IllegalArgumentException("recordings must not be empty");
+
+        Recording first = this.sequence.getFirst();
+        this.frames = first.frames();
+        this.events = first.events();
         this.anchor = Objects.requireNonNull(anchor, "anchor");
         this.rotation = rotation == null ? Rotations.NONE : rotation;
         this.onFinished = onFinished;
@@ -89,17 +116,15 @@ public final class ReplayController {
         String safeBase = rawName.length() > 8 ? rawName.substring(0, 8) : rawName;
         GameProfile profile = new GameProfile(
                 UUID.randomUUID(),
-                safeBase + (this.mode == Mode.GHOST ? "_Ghost" : "_Replay")
+                safeBase + (this.mode.isGhost() ? "_Ghost" : "_Replay")
         );
 
         this.fake = new FakePlayer(level.getServer(), level, profile);
         this.fake.setNoGravity(true);
         this.fake.setPermanentlyInvulnerable(true);
-        this.fake.setInvisible(this.mode == Mode.GHOST);
-        this.fake.setGlowingTag(this.mode == Mode.MAIN);
-        this.fake.setCustomName(this.mode == Mode.GHOST
-                ? RecordingUtil.text("[Ghost] #" + rec.id(), ChatFormatting.GRAY)
-                : RecordingUtil.text("Replay #" + rec.id(), ChatFormatting.YELLOW));
+        this.fake.setInvisible(this.mode.isGhost());
+        this.fake.setGlowingTag(!this.mode.isGhost());
+        updateCustomName(first);
         this.fake.setCustomNameVisible(true);
 
         Frame firstFrame = frames.isEmpty() ? Frame.DEFAULT_START : frames.getFirst();
@@ -111,13 +136,15 @@ public final class ReplayController {
 
         level.getChunk(
                 (int) Math.floor(startWorld.x) >> 4,
-                (int) Math.floor(startWorld.z) >> 4)
-        ;
+                (int) Math.floor(startWorld.z) >> 4
+        );
 
         level.addFreshEntity(fake);
         broadcastInfo(true);
         sendSpawnAndSync(firstFrame, startWorld);
-        runEventsAtTick(0);
+        events.stream()
+                .filter(ev -> ev.tick() == 0 && ev.type() == EventType.HELD)
+                .forEach(this::executeEvent);
     }
 
     public FakePlayer player() {
@@ -126,6 +153,18 @@ public final class ReplayController {
 
     public Mode mode() {
         return mode;
+    }
+
+    public int currentStepNumber() {
+        return sequence.get(Math.min(seqIndex, sequence.size() - 1)).step();
+    }
+
+    public int sequenceIndex() {
+        return seqIndex;
+    }
+
+    public int sequenceSize() {
+        return sequence.size();
     }
 
     public void pause() {
@@ -157,34 +196,88 @@ public final class ReplayController {
         tickAccumulator += speed;
         while (tickAccumulator >= 1.0f) {
             tickAccumulator -= 1.0f;
-            if (cursor >= frames.size()) {
-                finish();
-                return;
+            while (cursor >= frames.size()) {
+                if (!advanceRecording()) {
+                    finish();
+                    return;
+                }
             }
             int currentTick = simTick++;
+            totalSimTick++;
+            tickScheduledRestores();
             applyFrame(frames.get(cursor++));
             runEventsAtTick(currentTick);
         }
     }
 
+    private boolean advanceRecording() {
+        if (seqIndex + 1 >= sequence.size()) return false;
+        Recording next = sequence.get(++seqIndex);
+        frames = next.frames();
+        events = next.events();
+        cursor = 0;
+        simTick = 0;
+        updateCustomName(next);
+        return true;
+    }
+
+    private void updateCustomName(Recording rec) {
+        String stepTag = sequence.size() > 1 ? " S" + rec.step() : "";
+        fake.setCustomName(mode.isGhost()
+                ? RecordingUtil.text("[Ghost" + stepTag + "] #" + rec.id(), ChatFormatting.GRAY)
+                : RecordingUtil.text("Replay" + stepTag + " #" + rec.id(), ChatFormatting.YELLOW));
+    }
+
     private void finish() {
         if (fake.isRemoved()) return;
-        if (mode == Mode.MAIN) restoreWorld();
+        scheduledRestores.clear();
+        if (!mode.isGhost()) restoreWorld();
         broadcastInfo(false);
         fake.remove(Entity.RemovalReason.DISCARDED);
-        if (mode == Mode.MAIN && !requester.isRemoved())
+        if (!mode.isGhost() && !requester.isRemoved())
             DungeonRouteTools.giveRecordingInventory(requester);
 
         if (onFinished != null) onFinished.accept(this);
     }
 
     private void recordAndSetBlock(BlockPos pos, BlockState newState) {
-        if (mode == Mode.GHOST) return;
+        if (mode.isGhost()) return;
         BlockPos imm = pos.immutable();
         BlockState oldState = level.getBlockState(imm);
         modifiedBlocks.putIfAbsent(imm, oldState);
         level.setBlock(imm, newState, 3);
         level.sendBlockUpdated(imm, oldState, newState, 3);
+    }
+
+    private void scheduleReplayRestore(BlockPos pos, BlockState original) {
+        if (original.isAir()) return;
+        scheduledRestores.remove(pos);
+        while (scheduledRestores.size() >= 20) {
+            var oldest = scheduledRestores.entrySet().iterator().next();
+            scheduledRestores.remove(oldest.getKey());
+            restoreScheduledBlock(oldest.getValue());
+        }
+        scheduledRestores.put(pos, new ScheduledRestore(pos, original, totalSimTick + 200));
+    }
+
+    private void tickScheduledRestores() {
+        if (scheduledRestores.isEmpty()) return;
+        var it = scheduledRestores.entrySet().iterator();
+        while (it.hasNext()) {
+            ScheduledRestore entry = it.next().getValue();
+            if (totalSimTick >= entry.restoreAtTick()) {
+                it.remove();
+                restoreScheduledBlock(entry);
+            }
+        }
+    }
+
+    private void restoreScheduledBlock(ScheduledRestore entry) {
+        BlockState cur = level.getBlockState(entry.pos());
+        if (cur.isAir()) {
+            level.setBlock(entry.pos(), entry.originalState(), 3);
+            level.sendBlockUpdated(entry.pos(), cur, entry.originalState(), 3);
+        }
     }
 
     private void restoreWorld() {
@@ -221,26 +314,37 @@ public final class ReplayController {
                 level.players().forEach(v -> v.connection.send(packet));
             }
             case MINE -> {
-                if (mode == Mode.MAIN) recordAndSetBlock(BlockPos.containing(worldPos), Blocks.AIR.defaultBlockState());
+                if (!mode.isGhost()) {
+                    BlockPos pos = BlockPos.containing(worldPos).immutable();
+                    BlockState prev = level.getBlockState(pos);
+                    recordAndSetBlock(pos, Blocks.AIR.defaultBlockState());
+                    scheduleReplayRestore(pos, prev);
+                }
             }
             case TNT -> {
-                if (mode == Mode.MAIN) {
+                if (!mode.isGhost()) {
                     BlockPos tntPos = BlockPos.containing(worldPos);
-                    DungeonRouteTools.applySuperboomClear(level, tntPos,
-                            p -> recordAndSetBlock(p, Blocks.AIR.defaultBlockState()));
+                    DungeonRouteTools.applySuperboomClear(level, tntPos, p -> {
+                        scheduledRestores.remove(p);
+                        recordAndSetBlock(p, Blocks.AIR.defaultBlockState());
+                    });
+                    scheduledRestores.remove(tntPos);
                     recordAndSetBlock(tntPos, Blocks.TNT.defaultBlockState());
                 }
             }
             case PLACE -> {
-                if (mode == Mode.MAIN)
-                    recordAndSetBlock(BlockPos.containing(worldPos), Blocks.OAK_PLANKS.defaultBlockState());
+                if (!mode.isGhost()) {
+                    BlockPos pos = BlockPos.containing(worldPos).immutable();
+                    scheduledRestores.remove(pos);
+                    recordAndSetBlock(pos, Blocks.OAK_PLANKS.defaultBlockState());
+                }
             }
             case ETHERWARP -> {
                 BlockPos target = BlockPos.containing(worldPos).above();
                 fake.setPos(target.getX() + 0.5, target.getY(), target.getZ() + 0.5);
             }
             case PEARL -> {
-                if (mode == Mode.MAIN) spawnRecordedPearl(ev.data());
+                if (!mode.isGhost()) spawnRecordedPearl(ev.data());
             }
             case BONZO, SECRET -> {
             }
@@ -365,5 +469,8 @@ public final class ReplayController {
         public void handleDisconnection() {
             embedded.close();
         }
+    }
+
+    private record ScheduledRestore(BlockPos pos, BlockState originalState, int restoreAtTick) {
     }
 }

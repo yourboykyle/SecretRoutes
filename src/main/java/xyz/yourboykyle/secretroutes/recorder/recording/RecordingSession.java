@@ -85,6 +85,17 @@ public final class RecordingSession {
         events.add(new RouteEvent(Math.max(0, tick - 1), type, relPos, data));
     }
 
+    public boolean removeLastEvent(EventType type, Vec3 relPos) {
+        for (int i = events.size() - 1; i >= 0; i--) {
+            RouteEvent e = events.get(i);
+            if (e.type() == type && e.pos().distanceToSqr(relPos) < 0.25) {
+                events.remove(i);
+                return true;
+            }
+        }
+        return false;
+    }
+
     public void recordBlockDelta(BlockPos worldPos, BlockState newState) {
         Vec3 rel = RoomRoutes.toRelative(Vec3.atLowerCornerOf(worldPos), anchor, rotation);
         blockDeltas.add(new BlockDelta(

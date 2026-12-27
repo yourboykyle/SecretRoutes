@@ -1,5 +1,6 @@
 package xyz.yourboykyle.secretroutes.recorder.ui;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
@@ -20,11 +21,14 @@ import java.util.List;
 
 public class RecordingScreen extends Screen {
     private static final int STEP_ROW_H = 20, REC_ROW_H = 28;
+    private static final long DOUBLE_CLICK_MS = 500L;
 
     private final Screen parent;
     private EditBox profileInput, tagInput;
     private int selectedStep, stepScroll, recScroll;
     private Recording selectedRecording;
+    private long lastClickedRecId = -1L;
+    private long lastClickedRecMs;
     private ReplayController.Mode replayMode = ReplayController.Mode.MAIN;
     private int leftX, rightX, colWidth, listTop, listHeight;
 
@@ -127,9 +131,6 @@ public class RecordingScreen extends Screen {
 
         addRenderableWidget(Button.builder(Component.literal("Replay"), b -> {
             if (m == null) return;
-            if (selectedRecording != null && replayMode == ReplayController.Mode.MAIN) {
-                m.setSelected(selectedStep, selectedRecording.id());
-            }
             launchReplay(m, selectedStep, selectedRecording, replayMode, true);
             onClose();
         }).bounds(rightX + (actW + 3) * 2, actY, Math.max(40, colWidth - (actW + 3) * 2), 20).build());
@@ -146,20 +147,34 @@ public class RecordingScreen extends Screen {
             server.execute(() -> {
                 var sp = server.getPlayerList().getPlayer(uuid);
                 if (sp == null) return;
-                if (mode == ReplayController.Mode.GHOST && directRec != null) {
-                    ReplayManager.startGhost(sp, directRec, RouteRecorder.activeAnchor(), RouteRecorder.appliedRotation());
-                } else {
-                    ReplayManager.startStepChain(sp, m, step, RouteRecorder.activeAnchor(), RouteRecorder.appliedRotation(), mode);
-                    DungeonRouteTools.giveReplayInventory(sp);
+                switch (mode) {
+                    case GHOST_ROUTE -> ReplayManager.startFullRoute(
+                            sp, m, RouteRecorder.activeAnchor(), RouteRecorder.appliedRotation(), mode, step, directRec);
+                    case GHOST -> {
+                        Recording rec = directRec != null ? directRec : m.selectedOrDefault(step).orElse(null);
+                        if (rec != null) {
+                            ReplayManager.startGhost(sp, rec, RouteRecorder.activeAnchor(), RouteRecorder.appliedRotation());
+                        }
+                    }
+                    case MAIN -> {
+                        ReplayManager.startStepChain(
+                                sp, m, step, directRec, RouteRecorder.activeAnchor(), RouteRecorder.appliedRotation(), mode);
+                        DungeonRouteTools.giveReplayInventory(sp);
+                    }
                 }
             });
         }
-        if (notify) RecordingUtil.accent(minecraft.player, "replay step " + step);
+        if (notify) {
+            RecordingUtil.accent(minecraft.player,
+                    mode == ReplayController.Mode.GHOST_ROUTE ? "ghost replay full route" : "replay step " + step);
+        }
     }
 
     private void changeStep(int newStep) {
         selectedStep = Math.max(0, newStep);
         selectedRecording = null;
+        lastClickedRecId = -1L;
+        lastClickedRecMs = 0L;
         recScroll = 0;
         if (minecraft != null && minecraft.player != null) RouteRecorder.setStep(minecraft.player, selectedStep);
         syncSelectedRecording();
@@ -228,11 +243,26 @@ public class RecordingScreen extends Screen {
                 if (idx >= 0 && idx < recs.size()) {
                     Recording clicked = recs.get(idx);
                     selectedRecording = clicked;
-                    m.setSelected(selectedStep, clicked.id());
                     if (tagInput != null) tagInput.setValue(String.join(", ", clicked.tags()));
-                    if (event.button() == 1 || doubleClick) {
-                        launchReplay(m, selectedStep, clicked, replayMode, false);
-                        onClose();
+
+                    if (event.button() == InputConstants.MOUSE_BUTTON_RIGHT) {
+                        lastClickedRecId = -1L;
+                        m.setSelected(selectedStep, clicked.id());
+                        if (minecraft != null && minecraft.player != null) {
+                            RecordingUtil.ok(minecraft.player, "default step " + selectedStep + " #" + clicked.id());
+                        }
+                    } else if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+                        long now = System.currentTimeMillis();
+                        boolean isDouble = clicked.id() == lastClickedRecId
+                                && (doubleClick || now - lastClickedRecMs <= DOUBLE_CLICK_MS);
+                        if (isDouble) {
+                            lastClickedRecId = -1L;
+                            launchReplay(m, selectedStep, clicked, replayMode, false);
+                            onClose();
+                        } else {
+                            lastClickedRecId = clicked.id();
+                            lastClickedRecMs = now;
+                        }
                     }
                     return true;
                 }

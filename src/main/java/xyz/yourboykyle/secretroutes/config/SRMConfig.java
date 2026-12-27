@@ -370,6 +370,14 @@ public class SRMConfig {
     public boolean recorderSecretOverlays = false;
     @SerialEntry
     public boolean recorderSwitchToReplayOnStop = true;
+    @SerialEntry
+    public int recorderPlayerSpeed = 400;
+    @SerialEntry
+    public boolean recorderSpectatorOnLoad = true;
+    @SerialEntry
+    public boolean recorderAutostepTalisman = true;
+    @SerialEntry
+    public List<String> recorderHotbar = new ArrayList<>();
 
     // Dev
     @SerialEntry
@@ -1034,6 +1042,24 @@ public class SRMConfig {
                                             .name(Component.literal("Switch to Replay Hotbar on Stop"))
                                             .description(OptionDescription.of(Component.literal("Automatically gives replay controls when stopping a recording")))
                                             .binding(true, () -> config.recorderSwitchToReplayOnStop, v -> config.recorderSwitchToReplayOnStop = v)
+                                            .controller(TickBoxControllerBuilder::create)
+                                            .build())
+                                    .build())
+                            .group(OptionGroup.createBuilder()
+                                    .name(Component.literal("Room Settings"))
+                                    .option(Option.<Integer>createBuilder()
+                                            .name(Component.literal("Player Speed"))
+                                            .binding(400, () -> config.recorderPlayerSpeed, v -> config.recorderPlayerSpeed = v)
+                                            .controller(opt -> IntegerSliderControllerBuilder.create(opt).range(50, 1000).step(10))
+                                            .build())
+                                    .option(Option.<Boolean>createBuilder()
+                                            .name(Component.literal("Spectator on Room Load"))
+                                            .binding(true, () -> config.recorderSpectatorOnLoad, v -> config.recorderSpectatorOnLoad = v)
+                                            .controller(TickBoxControllerBuilder::create)
+                                            .build())
+                                    .option(Option.<Boolean>createBuilder()
+                                            .name(Component.literal("Autostep Talisman"))
+                                            .binding(true, () -> config.recorderAutostepTalisman, v -> config.recorderAutostepTalisman = v)
                                             .controller(TickBoxControllerBuilder::create)
                                             .build())
                                     .build())
