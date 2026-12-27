@@ -1,5 +1,6 @@
 package xyz.yourboykyle.secretroutes.recorder.recording;
 
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
@@ -34,6 +35,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.CustomData;
+import net.minecraft.world.item.component.ItemLore;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -94,10 +96,13 @@ public final class DungeonRouteTools {
     private static final Map<BlockPos, Display.BlockDisplay> TNT_DISPLAYS = new HashMap<>();
     private static final Map<BlockPos, BrokenBlock> BROKEN_BLOCKS = new LinkedHashMap<>();
     private static final Map<UUID, Integer> DUNGEONBREAKER_CHARGES = new HashMap<>();
+    private static final Deque<PlankBreak> PLANK_BREAKS = new ArrayDeque<>();
+    private static final Deque<PlankPlace> PLANK_PLACES = new ArrayDeque<>();
     private static final Map<UUID, Long> BONZO_COOLDOWNS = new HashMap<>();
     private static final List<BonzoBalloon> ACTIVE_BALLOONS = new ArrayList<>();
 
     private static long serverTicks;
+    private static boolean wasAttackDown;
 
     private DungeonRouteTools() {
     }
@@ -111,6 +116,25 @@ public final class DungeonRouteTools {
             tickBalloons();
             tickBrokenBlocks();
             server.getPlayerList().getPlayers().forEach(DungeonRouteTools::syncPlayerState);
+        });
+
+        ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+            boolean attackDown = mc.options.keyAttack.isDown();
+            if (attackDown && !wasAttackDown
+                    && mc.player != null
+                    && mc.hitResult != null
+                    && mc.hitResult.getType() == HitResult.Type.MISS
+                    && Tool.fromStack(mc.player.getMainHandItem()).filter(t -> t == Tool.PLANK).isPresent()) {
+                MinecraftServer server = mc.getSingleplayerServer();
+                UUID id = mc.player.getUUID();
+                if (server != null) {
+                    server.execute(() -> {
+                        ServerPlayer sp = server.getPlayerList().getPlayer(id);
+                        if (sp != null) revertLastPlankBreak(sp);
+                    });
+                }
+            }
+            wasAttackDown = attackDown;
         });
 
         ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, _, _) ->
@@ -161,15 +185,24 @@ public final class DungeonRouteTools {
         AttackBlockCallback.EVENT.register((player, _, _, pos, _) -> {
             if (!(player instanceof ServerPlayer sp)) return InteractionResult.PASS;
 
-            boolean isStonk = heldTool(sp).filter(t -> t == Tool.STONK).isPresent();
-            if (!isStonk && !sp.isCreative()) return InteractionResult.PASS;
+            Optional<Tool> held = heldTool(sp);
+            boolean isStonk = held.filter(t -> t == Tool.STONK).isPresent();
+            boolean isPlank = held.filter(t -> t == Tool.PLANK).isPresent();
+            if (!isStonk && !isPlank && !sp.isCreative()) return InteractionResult.PASS;
             if (isStonk) refillTool(sp, InteractionHand.MAIN_HAND, Tool.STONK);
+            if (isPlank) refillTool(sp, InteractionHand.MAIN_HAND, Tool.PLANK);
 
             ServerLevel sl = sp.level();
             BlockPos imm = pos.immutable();
             BlockState st = sl.getBlockState(imm);
 
             if (st.isAir() || st.is(Blocks.BEDROCK) || !st.getFluidState().isEmpty()) return InteractionResult.SUCCESS;
+            if (isPlank) {
+                BROKEN_BLOCKS.remove(imm);
+                PLANK_BREAKS.push(new PlankBreak(sl, imm, st));
+                setBlockSilent(sl, imm, Blocks.AIR.defaultBlockState());
+                return InteractionResult.SUCCESS;
+            }
             if (isStonk) {
                 int charges = DUNGEONBREAKER_CHARGES.getOrDefault(sp.getUUID(), DUNGEONBREAKER_MAX_CHARGES);
                 if (charges <= 0) {
@@ -272,6 +305,8 @@ public final class DungeonRouteTools {
         SUPERBOOM_MEMORY.clear();
         BROKEN_BLOCKS.clear();
         DUNGEONBREAKER_CHARGES.clear();
+        PLANK_BREAKS.clear();
+        PLANK_PLACES.clear();
         TNT_DISPLAYS.values().stream()
                 .filter(d -> !d.isRemoved())
                 .forEach(d -> d.remove(Entity.RemovalReason.DISCARDED));
@@ -281,6 +316,32 @@ public final class DungeonRouteTools {
                 .filter(e -> !e.isRemoved())
                 .forEach(e -> e.remove(Entity.RemovalReason.DISCARDED));
         ACTIVE_BALLOONS.clear();
+    }
+
+    private static void setBlockSilent(ServerLevel level, BlockPos pos, BlockState newState) {
+        BlockState oldState = level.getBlockState(pos);
+        level.setBlock(pos, newState, 3);
+        level.sendBlockUpdated(pos, oldState, newState, 3);
+    }
+
+    private static void revertLastPlankBreak(ServerPlayer p) {
+        if (PLANK_BREAKS.isEmpty()) {
+            RecordingUtil.info(p, "no plank breaks to revert");
+            return;
+        }
+        PlankBreak b = PLANK_BREAKS.pop();
+        setBlockSilent(b.level(), b.pos(), b.originalState());
+        RecordingUtil.warn(p, "reverted block break");
+    }
+
+    private static void revertLastPlankPlace(ServerPlayer p) {
+        if (PLANK_PLACES.isEmpty()) {
+            RecordingUtil.info(p, "no plank places to revert");
+            return;
+        }
+        PlankPlace placed = PLANK_PLACES.pop();
+        setBlockSilent(placed.level(), placed.pos(), Blocks.AIR.defaultBlockState());
+        RecordingUtil.warn(p, "reverted block place");
     }
 
     private static void scheduleBlockRespawn(ServerLevel level, BlockPos pos, BlockState state) {
@@ -474,7 +535,12 @@ public final class DungeonRouteTools {
                 RecordingUtil.ok(sp, "recording items");
                 yield InteractionResult.FAIL;
             }
-            case STONK, SUPERBOOM, PLANK -> InteractionResult.PASS;
+            case PLANK -> {
+                revertLastPlankPlace(sp);
+                refillTool(sp, hand, Tool.PLANK);
+                yield InteractionResult.FAIL;
+            }
+            case STONK, SUPERBOOM -> InteractionResult.PASS;
         };
     }
 
@@ -494,8 +560,8 @@ public final class DungeonRouteTools {
                 ServerLevel sl = sp.level();
                 if (sl.isEmptyBlock(pos)) {
                     BROKEN_BLOCKS.remove(pos);
-                    RouteRecorder.trackBlockChange(sl, pos, Blocks.OAK_PLANKS.defaultBlockState());
-                    RouteRecorder.recordPlace(pos);
+                    PLANK_PLACES.push(new PlankPlace(sl, pos));
+                    setBlockSilent(sl, pos, Blocks.OAK_PLANKS.defaultBlockState());
                 }
                 refillTool(sp, hand, Tool.PLANK);
                 yield InteractionResult.FAIL;
@@ -972,7 +1038,19 @@ public final class DungeonRouteTools {
             CompoundTag tag = new CompoundTag();
             tag.putString(KEY, id);
             s.set(DataComponents.CUSTOM_DATA, CustomData.of(tag));
+            if (this == PLANK) {
+                s.set(DataComponents.LORE, new ItemLore(List.of(
+                        loreLine("Left Click - Break Block"),
+                        loreLine("Right Click - Place Block"),
+                        loreLine("Left Click Air - Revert Last Block Break"),
+                        loreLine("Right Click Air - Revert Last Block Place")
+                )));
+            }
             return s;
+        }
+
+        private static Component loreLine(String text) {
+            return Component.literal(text).withStyle(st -> st.withColor(ChatFormatting.GRAY).withItalic(false));
         }
     }
 
@@ -994,5 +1072,11 @@ public final class DungeonRouteTools {
     }
 
     private record BrokenBlock(ServerLevel level, BlockPos pos, BlockState originalState, long restoreAtTick) {
+    }
+
+    private record PlankBreak(ServerLevel level, BlockPos pos, BlockState originalState) {
+    }
+
+    private record PlankPlace(ServerLevel level, BlockPos pos) {
     }
 }
