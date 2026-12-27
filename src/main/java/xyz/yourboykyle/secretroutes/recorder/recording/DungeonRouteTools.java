@@ -122,6 +122,7 @@ public final class DungeonRouteTools {
             boolean attackDown = mc.options.keyAttack.isDown();
             if (attackDown && !wasAttackDown
                     && mc.player != null
+                    && mc.gui.screen() == null
                     && mc.hitResult != null
                     && mc.hitResult.getType() == HitResult.Type.MISS
                     && Tool.fromStack(mc.player.getMainHandItem()).filter(t -> t == Tool.PLANK).isPresent()) {
