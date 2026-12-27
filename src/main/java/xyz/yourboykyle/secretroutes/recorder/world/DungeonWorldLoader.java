@@ -13,6 +13,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.AbstractSkullBlock;
 import net.minecraft.world.level.block.Blocks;
@@ -24,8 +25,10 @@ import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.lighting.LevelLightEngine;
 import net.minecraft.world.phys.Vec3;
 import xyz.yourboykyle.secretroutes.Main;
+import xyz.yourboykyle.secretroutes.config.SRMConfig;
 import xyz.yourboykyle.secretroutes.recorder.data.RouteData.ChunkKey;
 import xyz.yourboykyle.secretroutes.recorder.data.RouteStorage;
+import xyz.yourboykyle.secretroutes.recorder.recording.DungeonRouteTools;
 import xyz.yourboykyle.secretroutes.recorder.recording.RouteRecorder;
 import xyz.yourboykyle.secretroutes.swc.dag.NodeHandle;
 import xyz.yourboykyle.secretroutes.swc.dag.Octant;
@@ -187,6 +190,10 @@ public final class DungeonWorldLoader {
             OdinIntegration.spoofDungeon(server, player);
             syncChunksToLevelPlayers(level);
             RouteRecorder.onRouteLoaded(player);
+            if (SRMConfig.get().recorderSpectatorOnLoad) {
+                player.setGameMode(GameType.SPECTATOR);
+            }
+            DungeonRouteTools.syncPlayerState(player);
         }
 
         mc.execute(() -> callback.onSuccess(routeName, blocks.size(), landing));
