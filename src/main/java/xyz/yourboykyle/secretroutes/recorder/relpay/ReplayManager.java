@@ -93,10 +93,17 @@ public final class ReplayManager {
             ServerPlayer requester, RoomRoutes model, int targetStep,
             Vec3 anchor, Rotations rotation, ReplayController.Mode mode
     ) {
+        startStepChain(requester, model, targetStep, null, anchor, rotation, mode);
+    }
+
+    public static void startStepChain(
+            ServerPlayer requester, RoomRoutes model, int targetStep, Recording targetOverride,
+            Vec3 anchor, Rotations rotation, ReplayController.Mode mode
+    ) {
         if (requester == null || model == null) return;
         ReplayController.Mode effectiveMode = mode == null ? ReplayController.Mode.MAIN : mode;
         if (effectiveMode == ReplayController.Mode.GHOST_ROUTE) {
-            startFullRoute(requester, model, anchor, rotation, effectiveMode, -1, null);
+            startFullRoute(requester, model, anchor, rotation, effectiveMode, targetStep, targetOverride);
             return;
         }
 
@@ -131,12 +138,14 @@ public final class ReplayManager {
                 ? () -> DungeonWorldLoader.resetDimensionToCleanRoom(server, activeRoom)
                 : null;
 
-        model.selectedOrDefault(targetStep).ifPresentOrElse(
-                target -> startWithMode(requester, List.of(target), effectiveAnchor, effectiveRot, effectiveMode, false, cleanupChain),
-                () -> {
-                    if (cleanupChain != null) cleanupChain.run();
-                }
-        );
+        Optional.ofNullable(targetOverride)
+                .or(() -> model.selectedOrDefault(targetStep))
+                .ifPresentOrElse(
+                        target -> startWithMode(requester, List.of(target), effectiveAnchor, effectiveRot, effectiveMode, false, cleanupChain),
+                        () -> {
+                            if (cleanupChain != null) cleanupChain.run();
+                        }
+                );
     }
 
     public static void stopAll() {
