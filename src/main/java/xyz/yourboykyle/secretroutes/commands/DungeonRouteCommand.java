@@ -16,6 +16,7 @@ import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+import xyz.yourboykyle.secretroutes.config.SRMConfig;
 import xyz.yourboykyle.secretroutes.recorder.data.RecordingUtil;
 import xyz.yourboykyle.secretroutes.recorder.data.RoomRoutes;
 import xyz.yourboykyle.secretroutes.recorder.data.RouteData.AnchorMode;
@@ -33,6 +34,7 @@ import xyz.yourboykyle.secretroutes.recorder.world.RecorderSecrets;
 import xyz.yourboykyle.secretroutes.recorder.world.RoomNameMapper;
 
 import java.util.Arrays;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.function.Consumer;
 
@@ -77,6 +79,24 @@ public final class DungeonRouteCommand {
                 .then(ClientCommands.literal("pause").executes(c -> run(RouteRecorder::togglePause)))
                 .then(ClientCommands.literal("status").executes(c -> run(RouteRecorder::status)))
                 .then(ClientCommands.literal("items").executes(c -> run(DungeonRouteTools::giveRecordingInventory)))
+                .then(ClientCommands.literal("savehotbar").executes(c -> run(DungeonRouteTools::saveHotbar)))
+                .then(ClientCommands.literal("resethotbar").executes(c -> run(DungeonRouteTools::resetHotbar)))
+
+                .then(ClientCommands.literal("speed")
+                        .executes(c -> {
+                            int s = SRMConfig.get().recorderPlayerSpeed;
+                            RecordingUtil.feedback(c.getSource(),
+                                    "speed " + s + "% (" + String.format(Locale.ROOT, "%.2fx", s / 100.0) + ")",
+                                    ChatFormatting.AQUA);
+                            return 1;
+                        })
+                        .then(ClientCommands.literal("reset").executes(c -> run(p -> setPlayerSpeed(p, 400))))
+                        .then(ClientCommands.argument("value", IntegerArgumentType.integer(50, 1000))
+                                .executes(c -> run(p -> setPlayerSpeed(p, IntegerArgumentType.getInteger(c, "value"))))))
+                .then(ClientCommands.literal("autostep")
+                        .executes(c -> run(p -> setAutostep(p, !SRMConfig.get().recorderAutostepTalisman)))
+                        .then(ClientCommands.literal("on").executes(c -> run(p -> setAutostep(p, true))))
+                        .then(ClientCommands.literal("off").executes(c -> run(p -> setAutostep(p, false)))))
 
                 .then(ClientCommands.literal("gui").executes(c -> {
                     Minecraft mc = Minecraft.getInstance();
@@ -149,6 +169,12 @@ public final class DungeonRouteCommand {
                         .executes(c -> run(p -> replayStep(p, RouteRecorder.currentStep())))
                         .then(ClientCommands.argument("step", IntegerArgumentType.integer(0))
                                 .executes(c -> run(p -> replayStep(p, IntegerArgumentType.getInteger(c, "step")))))
+                        .then(ClientCommands.literal("route")
+                                .executes(c -> run(p -> replayRoute(p, ReplayController.Mode.MAIN))))
+                        .then(ClientCommands.literal("ghost")
+                                .executes(c -> run(p -> replayRoute(p, ReplayController.Mode.GHOST_ROUTE)))
+                                .then(ClientCommands.argument("step", IntegerArgumentType.integer(0))
+                                        .executes(c -> run(p -> replayGhostStep(p, IntegerArgumentType.getInteger(c, "step"))))))
                         .then(ClientCommands.literal("pause").executes(c -> run(p -> {
                             var active = ReplayManager.active();
                             active.forEach(ReplayController::pause);
@@ -191,9 +217,11 @@ public final class DungeonRouteCommand {
         RecordingUtil.feedback(src, "/srr load <room> | unload", ChatFormatting.GRAY);
         RecordingUtil.feedback(src, "/srr start | startchain [step] | pause | stop", ChatFormatting.GRAY);
         RecordingUtil.feedback(src, "/srr next | prev | step <n> | flip | anchor <0-4>", ChatFormatting.GRAY);
-        RecordingUtil.feedback(src, "/srr replay [step|pause|resume|speed|tp|stop]", ChatFormatting.GRAY);
+        RecordingUtil.feedback(src, "/srr speed [50-1000|reset] | autostep [on|off]", ChatFormatting.GRAY);
+        RecordingUtil.feedback(src, "/srr savehotbar | resethotbar | items | replayitems", ChatFormatting.GRAY);
+        RecordingUtil.feedback(src, "/srr replay [step|route|ghost [step]|pause|resume|speed|tp|stop]", ChatFormatting.GRAY);
         RecordingUtil.feedback(src, "/srr gui | hud | preview [step|all|secrets] | export", ChatFormatting.GRAY);
-        RecordingUtil.feedback(src, "/srr items | replayitems | secret [type] | status", ChatFormatting.GRAY);
+        RecordingUtil.feedback(src, "/srr secret [type] | status", ChatFormatting.GRAY);
         return 1;
     }
 
@@ -231,8 +259,24 @@ public final class DungeonRouteCommand {
         return run(p -> {
             ReplayManager.stopAll();
             DungeonWorldLoader.clear();
+            DungeonRouteTools.clearPlayerModifiers(p);
             RecordingUtil.info(p, "world cleared");
         });
+    }
+
+    private static void setPlayerSpeed(ServerPlayer p, int speed) {
+        int clamped = Math.clamp(speed, 50, 1000);
+        SRMConfig.get().recorderPlayerSpeed = clamped;
+        SRMConfig.HANDLER.save();
+        DungeonRouteTools.syncPlayerState(p);
+        RecordingUtil.ok(p, "speed " + clamped + "% (" + String.format(Locale.ROOT, "%.2fx", clamped / 100.0) + ")");
+    }
+
+    private static void setAutostep(ServerPlayer p, boolean enabled) {
+        SRMConfig.get().recorderAutostepTalisman = enabled;
+        SRMConfig.HANDLER.save();
+        DungeonRouteTools.syncPlayerState(p);
+        RecordingUtil.ok(p, "autostep " + (enabled ? "on" : "off"));
     }
 
     private static void secret(ServerPlayer p, SecretType type) {
@@ -254,6 +298,37 @@ public final class DungeonRouteCommand {
                     ReplayManager.start(p, rec, RouteRecorder.activeAnchor(), RouteRecorder.appliedRotation());
                     DungeonRouteTools.giveReplayInventory(p);
                     RecordingUtil.accent(p, "replay #" + rec.id() + " step " + step + " (" + rec.durationSeconds() + "s)");
+                },
+                () -> RecordingUtil.info(p, "no take on step " + step)
+        );
+    }
+
+    private static void replayRoute(ServerPlayer p, ReplayController.Mode mode) {
+        RoomRoutes routes = RouteRecorder.routes();
+        if (routes == null) {
+            RecordingUtil.err(p, "no room");
+            return;
+        }
+        ReplayController rc = ReplayManager.startFullRoute(
+                p, routes, RouteRecorder.activeAnchor(), RouteRecorder.appliedRotation(), mode, -1, null);
+        if (rc == null) {
+            RecordingUtil.info(p, "no recordings in room");
+            return;
+        }
+        if (!mode.isGhost()) DungeonRouteTools.giveReplayInventory(p);
+        RecordingUtil.accent(p, (mode.isGhost() ? "ghost " : "") + "replay route (" + rc.sequenceSize() + " steps)");
+    }
+
+    private static void replayGhostStep(ServerPlayer p, int step) {
+        RoomRoutes routes = RouteRecorder.routes();
+        if (routes == null) {
+            RecordingUtil.err(p, "no room");
+            return;
+        }
+        routes.selectedOrDefault(step).ifPresentOrElse(
+                rec -> {
+                    ReplayManager.startGhost(p, rec, RouteRecorder.activeAnchor(), RouteRecorder.appliedRotation());
+                    RecordingUtil.accent(p, "ghost #" + rec.id() + " step " + step + " (" + rec.durationSeconds() + "s)");
                 },
                 () -> RecordingUtil.info(p, "no take on step " + step)
         );
