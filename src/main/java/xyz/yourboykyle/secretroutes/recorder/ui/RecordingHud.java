@@ -46,10 +46,11 @@ public final class RecordingHud {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null) return;
 
+        List<Component> lines = buildLines();
         int x = cfg.recordingHudX, y = cfg.recordingHudY, lh = 10;
-        gui.fill(x - 3, y - 3, x + 158, y + 64, 0xAA000000);
+        gui.fill(x - 3, y - 3, x + 168, y + lines.size() * lh + 4, 0xAA000000);
 
-        for (Component line : buildLines()) {
+        for (Component line : lines) {
             gui.text(mc.font, line, x, y, 0xFFFFFFFF);
             y += lh;
         }
@@ -76,11 +77,16 @@ public final class RecordingHud {
         if (!active.isEmpty()) {
             lines.add(RecordingUtil.labeled("Replays: ", String.valueOf(active.size()), ChatFormatting.AQUA, ChatFormatting.WHITE));
             active.stream()
-                    .map(r -> RecordingUtil.labeled(
-                            r.paused() ? "PAUSED " : "PLAY ",
-                            "x" + r.speed(),
-                            r.paused() ? ChatFormatting.YELLOW : ChatFormatting.GREEN,
-                            ChatFormatting.GRAY))
+                    .map(r -> {
+                        String prefix = r.paused() ? "PAUSED " : (r.mode().isGhost() ? "GHOST " : "PLAY ");
+                        String stepInfo = r.sequenceSize() > 1
+                                ? " S" + r.currentStepNumber() + " (" + (r.sequenceIndex() + 1) + "/" + r.sequenceSize() + ")"
+                                : "";
+                        ChatFormatting color = r.paused()
+                                ? ChatFormatting.YELLOW
+                                : (r.mode().isGhost() ? ChatFormatting.AQUA : ChatFormatting.GREEN);
+                        return RecordingUtil.labeled(prefix, "x" + r.speed() + stepInfo, color, ChatFormatting.GRAY);
+                    })
                     .forEach(lines::add);
         }
         return lines;
